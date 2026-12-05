@@ -1,0 +1,16 @@
+name = "sdf_core"
+version = "0.1.0"
+license = "AGPL-3.0-only"
+author = "cabra-lat contributors"
+description = "Standalone deterministic 3D analytic SDF, CSG, raymarching, and Cartesian grid core in Fortran with a flat C ABI"
+
+[library]
+
+[fortran]
+implicit-external = false
+source-form = "free"
+
+[[executable]]
+name = "raymarch_demo"
+source-dir = "app"
+main = "raymarch_demo.f90"

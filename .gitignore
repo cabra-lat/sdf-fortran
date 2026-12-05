@@ -1,0 +1,11 @@
+build/
+.fpm/
+result
+result-*
+*.o
+*.mod
+*.smod
+*.a
+*.so
+*.dylib
+*~
