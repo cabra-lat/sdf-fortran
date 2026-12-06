@@ -99,6 +99,11 @@ static inline int clamp_u8(int x) {
     return x < 0 ? 0 : (x > 255 ? 255 : x);
 }
 
+static inline int32_t pack_rgba32(int r, int g, int b, int a) {
+    uint32_t u = (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | ((uint32_t)a << 24);
+    return (int32_t)u;
+}
+
 static inline float fast_rsqrtf(float x) {
 #ifdef _EE
     float r, one = 1.0f;
@@ -1887,7 +1892,7 @@ static PS2_NOINLINE void trace_and_shade_bundle(const imp_ctx_t *ctx, const int 
             ia = (int)(128.0f * cov + 0.5f);
             if (ia < 3) continue;
         }
-        ctx->out_rgba[iy * ctx->w + ix] = ir | (ig << 8) | (ib << 16) | (ia << 24);
+        ctx->out_rgba[iy * ctx->w + ix] = pack_rgba32(ir, ig, ib, ia);
     }
 }
 
@@ -2070,7 +2075,7 @@ void ps2_sdf_render_impostor_c(int32_t w, int32_t h,
                         ib = (int)((((nb[0]>>16)&255u)*a[0] + ((nb[1]>>16)&255u)*a[1] + ((nb[2]>>16)&255u)*a[2] + ((nb[3]>>16)&255u)*a[3]) / sum_a);
                         ia = (int)((sum_a + 2u) >> 2);
                     }
-                    out_rgba[iy * w + ix] = ir | (ig << 8) | (ib << 16) | (ia << 24);
+                    out_rgba[iy * w + ix] = pack_rgba32(ir, ig, ib, ia);
                 }
             }
         }
@@ -2177,7 +2182,7 @@ void ps2_sdf_render_orb_c(int32_t w, int32_t h,
                 ia = (int)(128.0f * cov + 0.5f);
                 if (ia < 3) { out_rgba[iy * w + ix] = 0; continue; }
             }
-            out_rgba[iy * w + ix] = ir | (ig << 8) | (ib << 16) | (ia << 24);
+            out_rgba[iy * w + ix] = pack_rgba32(ir, ig, ib, ia);
         }
     }
 }
