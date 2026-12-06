@@ -30,6 +30,18 @@ General Public License v3.0 (`AGPL-3.0-only`)** — see [LICENSE](LICENSE).
   - Kuhn 6-tetrahedra cube decomposition with canonical 7-slot edge sharing
     (crack-free watertight manifold output), even-permutation outward winding,
     gradient normals, and two-call C ABI size querying.
+- **PlayStation 2 COP2 Hardware / Fast-Math Boundary (`ps2_sdf`)**:
+  - Clean separation between portable IEEE Fortran (`sdf_core`, `validate_and_prepare_scene`)
+    and hardware-specific fast math (`ps2_sdf`, `include/ps2_sdf.h`, `src/ps2_sdf_vu0.c`):
+    upfront validation and quaternion-to-inverse-rotation compilation stay in strict
+    Fortran, while inner-loop 4-wide SDF evaluation (`ps2_sdf_eval4_c`,
+    `ps2_sdf_eval_batch_c`), 16 KB EE Scratchpad (`0x70000000`) baked LUT binding
+    (`ps2_sdf_bind_lut_c`), 2-level octree multiresolution Elastic Surface Nets
+    extraction (`ps2_sdf_extract_mesh_c`), and Quincunx + exact-silhouette
+    impostor/orb renderers (`ps2_sdf_render_impostor_c`, `ps2_sdf_render_orb_c`)
+    execute on R5900 COP2 `$vf` registers under `#ifdef _EE` (`-O3`, `fast-math`,
+    `no-unroll-loops`) with a portable C mirror on host platforms so `fpm test`
+    and ASan/UBSan verify parity cleanly.
 
 ## Prior work & references
 

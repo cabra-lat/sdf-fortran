@@ -18,12 +18,16 @@ echo "== building sanitized objects"
 "$FC_BIN" "${SAN_FLAGS[@]}" -I"$OUT_DIR" -J"$OUT_DIR" -c src/sdf_mesh_extract.f90 -o "$OUT_DIR/sdf_mesh_extract.o"
 "$FC_BIN" "${SAN_FLAGS[@]}" -I"$OUT_DIR" -J"$OUT_DIR" -c src/sdf_core.f90 -o "$OUT_DIR/sdf_core.o"
 "$FC_BIN" "${SAN_FLAGS[@]}" -I"$OUT_DIR" -J"$OUT_DIR" -c src/sdf_c_api.f90 -o "$OUT_DIR/sdf_c_api.o"
+"$FC_BIN" "${SAN_FLAGS[@]}" -I"$OUT_DIR" -J"$OUT_DIR" -c src/ps2_sdf_types.f90 -o "$OUT_DIR/ps2_sdf_types.o"
+"$FC_BIN" "${SAN_FLAGS[@]}" -I"$OUT_DIR" -J"$OUT_DIR" -c src/ps2_sdf.f90 -o "$OUT_DIR/ps2_sdf.o"
 "$CC_BIN" "${SAN_FLAGS[@]}" -Iinclude -c src/sdf_status.c -o "$OUT_DIR/sdf_status.o"
+"$CC_BIN" "${SAN_FLAGS[@]}" -Iinclude -c src/ps2_sdf_vu0.c -o "$OUT_DIR/ps2_sdf_vu0.o"
 "$CC_BIN" "${SAN_FLAGS[@]}" -Iinclude -c ci/sanitize_driver.c -o "$OUT_DIR/sanitize_driver.o"
 
 echo "== linking"
 "$FC_BIN" "${SAN_FLAGS[@]}" -o "$OUT_DIR/sanitize_driver" \
-  "$OUT_DIR/sanitize_driver.o" "$OUT_DIR/sdf_status.o" \
+  "$OUT_DIR/sanitize_driver.o" "$OUT_DIR/sdf_status.o" "$OUT_DIR/ps2_sdf_vu0.o" \
+  "$OUT_DIR/ps2_sdf.o" "$OUT_DIR/ps2_sdf_types.o" \
   "$OUT_DIR/sdf_c_api.o" "$OUT_DIR/sdf_core.o" \
   "$OUT_DIR/sdf_mesh_extract.o" "$OUT_DIR/sdf_mesh_voxelize.o" \
   "$OUT_DIR/sdf_grid.o" "$OUT_DIR/sdf_scene.o" \

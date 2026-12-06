@@ -36,6 +36,7 @@
           installPhase = ''
             runHook preInstall
             install -Dm644 include/sdf_core.h $out/include/sdf_core.h
+            install -Dm644 include/ps2_sdf.h $out/include/ps2_sdf.h
             install -Dm644 "$(find build -name libsdf_core.a -type f | head -1)" $out/lib/libsdf_core.a
             runHook postInstall
           '';

@@ -1,4 +1,5 @@
 #include "sdf_core.h"
+#include "ps2_sdf.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -204,6 +205,89 @@ int main(void) {
         status = sdf_eval_scene_with_grids_f32(g_ops, g_nodes, 3, vox_grid, 15 * 15 * 15,
                                                g_off, mdims, vox_org, vox_spc, 1, q_pts, 1, q_out);
         expect(status == SDF_INVALID_CSG, "c_api Stage 2 rejects out-of-range grid_index");
+    }
+
+    /* ps2_sdf C ABI & COP2/fast-math fallback kernel */
+    {
+        ps2_sdf_node_c pnodes[3];
+        float px4[4] = {0.0f, 1.0f, -1.0f, 3.0f};
+        float py4[4] = {0.0f, 0.0f,  0.0f, 0.0f};
+        float pz4[4] = {0.0f, 0.0f,  0.0f, 0.0f};
+        float d4[4]  = {0};
+        float batch_pts[9] = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.8f, 0.0f, 0.0f};
+        float batch_out[3] = {0};
+        int32_t rgba[16 * 16];
+        float ro3[3]  = {0.0f, 0.2f, 4.0f};
+        float dir3[3] = {0.0f, 0.0f, -1.0f};
+        float rgt3[3] = {1.0f, 0.0f, 0.0f};
+        float upv3[3] = {0.0f, 1.0f, 0.0f};
+        float ldir3[3]= {0.5f, 0.8f, 0.4f};
+        float cen3[3] = {0.0f, 0.0f, 0.0f};
+
+        memset(pnodes, 0, sizeof(pnodes));
+        pnodes[0].opcode = SDF_PRIM_SPHERE;
+        pnodes[0].mat_id = 1.0f;
+        pnodes[0].is_id = 1;
+        pnodes[0].pos[0] = -0.35f;
+        pnodes[0].params[0] = 0.65f;
+
+        pnodes[1].opcode = SDF_PRIM_SPHERE;
+        pnodes[1].mat_id = 2.0f;
+        pnodes[1].is_id = 1;
+        pnodes[1].pos[0] = 0.35f;
+        pnodes[1].params[0] = 0.65f;
+
+        pnodes[2].opcode = SDF_OP_UNION;
+        pnodes[2].is_id = 1;
+
+        ps2_sdf_eval4_c(px4, py4, pz4, pnodes, 3, d4);
+        /* Union at x=0: sphere(-0.35,r=0.65)-> -0.30, sphere(+0.35,r=0.65)-> -0.30 */
+        /* At x=1.0: |1.0 - 0.35| - 0.65 = 0.0; at x=-1.0: 0.0; at x=3.0: 2.0 */
+        expect(fabsf(d4[0] + 0.30f) < 1e-5f && fabsf(d4[1]) < 1e-5f &&
+               fabsf(d4[2]) < 1e-5f && fabsf(d4[3] - 2.0f) < 1e-5f,
+               "ps2_sdf_eval4_c union matches expected distances");
+
+        ps2_sdf_eval_batch_c(batch_pts, 3, pnodes, 3, batch_out);
+        expect(fabsf(batch_out[0] + 0.30f) < 1e-5f && fabsf(batch_out[1]) < 1e-5f &&
+               fabsf(batch_out[2] - 0.80f) < 1e-5f,
+               "ps2_sdf_eval_batch_c produces exact tail distances");
+
+        memset(rgba, 0, sizeof(rgba));
+        ps2_sdf_render_impostor_c(16, 16, ro3, dir3, rgt3, upv3, 0.40f, ldir3,
+                                  pnodes, 3, cen3, 1.3f, rgba);
+        expect((rgba[0] >> 24) == 0 && ((rgba[8 * 16 + 8] >> 24) & 0xff) > 100,
+               "ps2_sdf_render_impostor_c renders opaque center & transparent corner");
+
+        memset(rgba, 0, sizeof(rgba));
+        ps2_sdf_render_orb_c(16, 16, ro3, dir3, rgt3, upv3, 0.35f, cen3, 0.5f, ldir3, rgba);
+        expect((rgba[0] >> 24) == 0 && ((rgba[8 * 16 + 8] >> 24) & 0xff) == 128,
+               "ps2_sdf_render_orb_c renders PS2 alpha=128 center & alpha=0 corner");
+
+        {
+            float lut[8] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+            int32_t ld[3] = {2, 2, 2};
+            float lo[3] = {-1.0f, -1.0f, -1.0f};
+            float ls[3] = {2.0f, 2.0f, 2.0f};
+            ps2_sdf_node_c gnode;
+            float gpt[3] = {0.0f, 0.0f, 0.0f}, gout = -1.0f;
+            memset(&gnode, 0, sizeof(gnode));
+            gnode.opcode = SDF_PRIM_GRID;
+            gnode.mat_id = 1.0f;
+            gnode.is_id = 1;
+            ps2_sdf_bind_lut_c(lut, ld, lo, ls);
+            ps2_sdf_eval_batch_c(gpt, 1, &gnode, 1, &gout);
+            expect(fabsf(gout - 0.5f) < 1e-5f, "ps2_sdf_bind_lut_c + SDF_PRIM_GRID evaluates cleanly");
+        }
+
+        {
+            static float vpos[3 * 2048], vnrm[3 * 2048], vmat[2048];
+            static int32_t tris[3 * 4096];
+            int32_t nv = 0, nt = 0;
+            ps2_sdf_extract_mesh_c(pnodes, 3, cen3, 1.3f, 12, 2048, 4096,
+                                   vpos, vnrm, vmat, tris, &nv, &nt);
+            expect(nv > 50 && nt > 100 && tris[0] >= 0 && tris[0] < nv,
+                   "ps2_sdf_extract_mesh_c extracts valid Surface Nets mesh under ASan/UBSan");
+        }
     }
 
     printf("RESULT: %s (sanitizer driver, %d failure(s))\n",
