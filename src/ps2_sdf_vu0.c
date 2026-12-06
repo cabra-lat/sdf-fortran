@@ -433,6 +433,14 @@ static inline void eval_lut4_world(const float *px4, const float *py4, const flo
 #ifdef _EE
 
 static inline int check_cop2_fast_scene(const ps2_sdf_node_c *nodes, int32_t nc) {
+    if (nc == 3 &&
+        nodes[0].opcode == OP_ROUND_BOX &&
+        nodes[1].opcode == OP_SPHERE &&
+        nodes[2].opcode == OP_SMOOTH_SUBTRACT &&
+        nodes[0].is_id != 0 &&
+        nodes[0].pos[0] == 0.0f && nodes[0].pos[1] == 0.0f && nodes[0].pos[2] == 0.0f) {
+        return 5;
+    }
     if (nc == 5 &&
         nodes[0].opcode == OP_ROUND_BOX &&
         nodes[1].opcode == OP_SPHERE &&
@@ -474,6 +482,84 @@ static inline int check_cop2_fast_scene(const ps2_sdf_node_c *nodes, int32_t nc)
         }
     }
     return depth == 1;
+}
+
+/* Ultra-fast 8-vsqrt interleaved COP2 evaluator for the 3-node carved RoundBox CSG:
+ * [0:RoundBox (centered at origin, identity rot), 1:CavitySphere, 2:SmoothSub].
+ * Assumes $vf1,$vf2,$vf3 = (px4,py4,pz4) and $vf19 = s_c_qtr already loaded.
+ * Leaves final distance in $vf15; preserves $vf1..$vf3, $vf19, $vf26..$vf30.
+ */
+static inline void eval4_cop2_carve3_local_loaded(const ps2_sdf_node_c *n) {
+    __asm__ volatile (
+        "lqc2 $vf31,  80(%[nd])\n\t"
+        "vabs.xyzw  $vf7,  $vf1\n\t"  "vabs.xyzw $vf8, $vf2\n\t"  "vabs.xyzw $vf9, $vf3\n\t"
+        "vsubx.xyzw $vf7,  $vf7, $vf31x\n\t"
+        "vsuby.xyzw $vf8,  $vf8, $vf31y\n\t"
+        "vsubz.xyzw $vf9,  $vf9, $vf31z\n\t"
+        "vmaxx.xyzw $vf10, $vf7, $vf0x\n\t"
+        "vmaxx.xyzw $vf11, $vf8, $vf0x\n\t"
+        "vmaxx.xyzw $vf12, $vf9, $vf0x\n\t"
+        "vmul.xyzw  $vf10, $vf10, $vf10\n\t"
+        "vmul.xyzw  $vf11, $vf11, $vf11\n\t"
+        "vmul.xyzw  $vf12, $vf12, $vf12\n\t"
+        "vadd.xyzw  $vf10, $vf10, $vf11\n\t"
+        "vadd.xyzw  $vf10, $vf10, $vf12\n\t"
+        "vmax.xyzw  $vf14, $vf8,  $vf9\n\t"
+        "vmax.xyzw  $vf14, $vf7,  $vf14\n\t"
+        "vminix.xyzw $vf14, $vf14, $vf0x\n\t"
+
+        /* Hide CavitySphere sqdist & param loads inside Box 4x vsqrt delays */
+        "vsub.xyzw $vf15, $vf15, $vf15\n\t"
+        "vsqrt $Q, $vf10x\n\t"
+        "lqc2 $vf20, 144(%[nd])\n\t"   /* Cav center */
+        "lqc2 $vf24, 208(%[nd])\n\t"   /* R_cav */
+        "vsubx.xyzw $vf4, $vf1, $vf20x\n\t"
+        "vsuby.xyzw $vf5, $vf2, $vf20y\n\t"
+        "vsubz.xyzw $vf6, $vf3, $vf20z\n\t"
+        "vwaitq\n\t" "vaddq.x $vf15, $vf15, $Q\n\t"
+        "vsqrt $Q, $vf10y\n\t"
+        "vmul.xyzw $vf11, $vf4, $vf4\n\t"
+        "vmul.xyzw $vf5,  $vf5, $vf5\n\t"
+        "vmul.xyzw $vf6,  $vf6, $vf6\n\t"
+        "vadd.xyzw $vf11, $vf11, $vf5\n\t"
+        "vadd.xyzw $vf11, $vf11, $vf6\n\t"
+        "vwaitq\n\t" "vaddq.y $vf15, $vf15, $Q\n\t"
+        "vsqrt $Q, $vf10z\n\t"
+        "lqc2 $vf20, 336(%[nd])\n\t"   /* k2 */
+        "lqc2 $vf21, 368(%[nd])\n\t"   /* inv_k2 (.z) */
+        "vwaitq\n\t" "vaddq.z $vf15, $vf15, $Q\n\t"
+        "vsqrt $Q, $vf10w\n\t"
+        "vsub.xyzw $vf16, $vf16, $vf16\n\t"
+        "vsub.xyzw $vf12, $vf12, $vf12\n\t"
+        "vaddx.xyzw $vf12, $vf12, $vf20x\n\t"
+        "vwaitq\n\t" "vaddq.w $vf15, $vf15, $Q\n\t"
+
+        /* Hide Box finalize inside CavitySphere 4x vsqrt delays */
+        "vsqrt $Q, $vf11x\n\t"
+        "vadd.xyzw  $vf15, $vf15, $vf14\n\t"
+        "vsubw.xyzw $vf15, $vf15, $vf31w\n\t"
+        "vwaitq\n\t" "vaddq.x $vf16, $vf16, $Q\n\t"
+        "vsqrt $Q, $vf11y\n\t" "vwaitq\n\t" "vaddq.y $vf16, $vf16, $Q\n\t"
+        "vsqrt $Q, $vf11z\n\t" "vwaitq\n\t" "vaddq.z $vf16, $vf16, $Q\n\t"
+        "vsqrt $Q, $vf11w\n\t" "vwaitq\n\t" "vaddq.w $vf16, $vf16, $Q\n\t"
+
+        /* d_cav = $vf16 - R_cav */
+        "vsubx.xyzw $vf17, $vf16, $vf24x\n\t"
+
+        /* SmoothSubtract(Box:$vf15, Cav:$vf17, n[2]) -> $vf15 */
+        "vsub.xyzw  $vf10, $vf10, $vf10\n\t"
+        "vsub.xyzw  $vf17, $vf10, $vf17\n\t"
+        "vsub.xyzw  $vf11, $vf15, $vf17\n\t"
+        "vabs.xyzw  $vf11, $vf11\n\t"
+        "vsub.xyzw  $vf11, $vf12, $vf11\n\t"
+        "vmaxx.xyzw $vf11, $vf11, $vf0x\n\t"
+        "vmul.xyzw  $vf11, $vf11, $vf11\n\t"
+        "vmulz.xyzw $vf11, $vf11, $vf21z\n\t"
+        "vmulx.xyzw $vf11, $vf11, $vf19x\n\t"
+        "vmax.xyzw  $vf15, $vf15, $vf17\n\t"
+        "vadd.xyzw  $vf15, $vf15, $vf11\n\t"
+        : : [nd]"r"(n), "m"(*(const ps2_sdf_node_c (*)[3])n)
+    );
 }
 
 /* Ultra-fast 8-vsqrt interleaved COP2 evaluator for the 5-node dynamic morph CSG:
@@ -1088,7 +1174,8 @@ static inline void eval4_fast_ee_mode(const float *px4, const float *py4, const 
             "m"(*(const float (*)[4])px4), "m"(*(const float (*)[4])py4),
             "m"(*(const float (*)[4])pz4), "m"(*(const float (*)[4])s_c_qtr)
     );
-    if (mode == 4)      eval4_cop2_morph5_local_loaded(nodes);
+    if (mode == 5)      eval4_cop2_carve3_local_loaded(nodes);
+    else if (mode == 4) eval4_cop2_morph5_local_loaded(nodes);
     else if (mode == 3) eval4_cop2_morph5_loaded(nodes);
     else if (mode == 2) eval4_cop2_hero7_loaded(nodes);
     else                eval4_fast_ee_loaded(nodes, nc);
@@ -1660,7 +1747,8 @@ static PS2_NOINLINE void march4_impostor(
                 "vaddz.xyzw $vf3,  $vf3,  $vf30z\n\t"
                 : : [t4]"r"(t4), "m"(*(const float (*)[4])t4)
             );
-            if (fast_ee == 4)      eval4_cop2_morph5_local_loaded(np);
+            if (fast_ee == 5)      eval4_cop2_carve3_local_loaded(np);
+            else if (fast_ee == 4) eval4_cop2_morph5_local_loaded(np);
             else if (fast_ee == 3) eval4_cop2_morph5_loaded(np);
             else if (fast_ee == 2) eval4_cop2_hero7_loaded(np);
             else                   eval4_fast_ee_loaded(np, nc);
@@ -2222,7 +2310,7 @@ static void build_multires_axis(float *g, int n, float lo, float hi,
         if (has_focus) {
             float df = (u - focus_c) * inv_fr;
             float df2 = df * df;
-            w += 0.95f / (1.0f + df2 * df2);
+            w += 1.15f / (1.0f + df2 * df2);
         }
         cdf[i + 1] = cdf[i] + w;
     }
@@ -2265,7 +2353,8 @@ static inline void eval4_mesh_scene(
             : : [px]"r"(px), [py]"r"(py), [pz]"r"(pz),
                 "m"(*(const float (*)[4])px), "m"(*(const float (*)[4])py), "m"(*(const float (*)[4])pz)
         );
-        if (fast_ee == 4)      eval4_cop2_morph5_local_loaded(nodes);
+        if (fast_ee == 5)      eval4_cop2_carve3_local_loaded(nodes);
+        else if (fast_ee == 4) eval4_cop2_morph5_local_loaded(nodes);
         else if (fast_ee == 3) eval4_cop2_morph5_loaded(nodes);
         else if (fast_ee == 2) eval4_cop2_hero7_loaded(nodes);
         else                   eval4_fast_ee_loaded(nodes, nc);
@@ -2654,9 +2743,9 @@ PS2_NOINLINE void ps2_sdf_extract_mesh_c(
             float ax = s_sn_smooth[v * 3 + 0] * inv_d;
             float ay = s_sn_smooth[v * 3 + 1] * inv_d;
             float az = s_sn_smooth[v * 3 + 2] * inv_d;
-            out_pos_xyz[v * 3 + 0] = out_pos_xyz[v * 3 + 0] * 0.56f + ax * 0.44f;
-            out_pos_xyz[v * 3 + 1] = out_pos_xyz[v * 3 + 1] * 0.56f + ay * 0.44f;
-            out_pos_xyz[v * 3 + 2] = out_pos_xyz[v * 3 + 2] * 0.56f + az * 0.44f;
+            out_pos_xyz[v * 3 + 0] = out_pos_xyz[v * 3 + 0] * 0.78f + ax * 0.22f;
+            out_pos_xyz[v * 3 + 1] = out_pos_xyz[v * 3 + 1] * 0.78f + ay * 0.22f;
+            out_pos_xyz[v * 3 + 2] = out_pos_xyz[v * 3 + 2] * 0.78f + az * 0.22f;
         }
     }
 
@@ -2698,6 +2787,11 @@ PS2_NOINLINE void ps2_sdf_extract_mesh_c(
             pz[l] -= corr * nz;
             if (l < rem) {
                 int32_t vi = v + l;
+                int32_t cell = s_sn_active_cells[vi];
+                int cix = cell & 31, ciy = (cell >> 5) & 31, ciz = cell >> 10;
+                if (px[l] < gx[cix]) px[l] = gx[cix]; else if (px[l] > gx[cix + 1]) px[l] = gx[cix + 1];
+                if (py[l] < gy[ciy]) py[l] = gy[ciy]; else if (py[l] > gy[ciy + 1]) py[l] = gy[ciy + 1];
+                if (pz[l] < gz[ciz]) pz[l] = gz[ciz]; else if (pz[l] > gz[ciz + 1]) pz[l] = gz[ciz + 1];
                 out_pos_xyz[vi * 3 + 0] = px[l];
                 out_pos_xyz[vi * 3 + 1] = py[l];
                 out_pos_xyz[vi * 3 + 2] = pz[l];
@@ -2706,7 +2800,7 @@ PS2_NOINLINE void ps2_sdf_extract_mesh_c(
                 out_nrm_xyz[vi * 3 + 2] = nz;
             }
         }
-        if (fast_ee == 3 || fast_ee == 4) {
+        if (fast_ee >= 3 && fast_ee <= 5) {
             const float sx = np[1].pos[0], sy = np[1].pos[1], sz = np[1].pos[2];
             const float rcav = np[1].params[0], k2 = np[2].params[0];
             const float r_lo = rcav - 0.35f * k2, r_hi = rcav + 0.65f * k2;
